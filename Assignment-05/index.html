@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vision Space | Assignment 05 | Interactive interiors</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f4ee;color:#203c39;height:100dvh;display:flex;flex-direction:column;font:14px Arial,sans-serif}header,footer,nav,aside{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header,footer{justify-content:space-between;padding:14px 2.3vw}strong{font: bold 25px Georgia;letter-spacing:-.6px}small{display:block;font-size:10px;letter-spacing:1.25px;margin-top:4px}button{font:600 13px Arial;color:inherit;cursor:pointer;border:1px solid #9bada966;border-radius:7px;background:transparent;padding:11px 15px}button:hover{border-color:#ae7847}button[aria-pressed=true],#vr{background:#234843;color:#fff}main{flex:1;min-height:0;position:relative;background:#e5dcca}canvas{width:100%;height:100%;display:block;cursor:grab;touch-action:none;outline:none}canvas:active{cursor:grabbing}footer{font-size:13px}footer b{font: bold 18px Georgia}nav span{padding:2px;border:1px solid #9bada955;border-radius:9px;display:flex}span button{border-color:transparent}.dark{background:#162429;color:#f8ecda}.dark button[aria-pressed=true],.dark #vr{background:#f8d495;color:#24241f}dialog{border:0;padding:24px;color:#203c39;width:min(430px,92vw);border-radius:12px;line-height:1.5}dialog::backdrop{background:#0e141966}dialog p{overflow-wrap:anywhere}dialog h2{font: bold 22px Georgia;margin:8px 0}textarea{width:100%;height:200px}#dot{display:inline-block;width:13px;height:13px;border-radius:50%;vertical-align:middle;margin-right:6px;border:1px solid #888}
+@media(max-width:1030px){header,footer{justify-content:center;text-align:center;padding:10px}nav,aside{justify-content:center}button{padding:10px}strong{font-size:22px}}
+@media(max-width:670px){body{justify-content:center}header,footer{flex-direction:column;gap:12px}header{padding-bottom:15px}main{flex:none;height:min(80vw,44dvh)}nav,aside{gap:5px}footer{padding-top:16px}small{font-size:9px}button{font-size:12px;padding:10px 9px}#help{max-width:96vw}}
+@media(max-height:540px){main{flex:1;height:auto}header>div,footer>div{display:none}header,footer{padding:4px}button{font-size:12px;padding:7px 10px}}
+</style></head>
+<body>
+<header><div><strong>Vision Space</strong><small>MOAZ AHMED GAWISH &nbsp; / &nbsp; ASSIGNMENT 05</small></div>
+<nav><span><button id="a">Design A</button><button id="b">Design B</button></span><span><button id="day">Day</button><button id="night">Night</button></span><button id="move">Move chair</button><button id="wall"><i id="dot"></i>Wall colour</button></nav></header>
+<main><canvas aria-label="Interactive three-dimensional living room"></canvas></main>
+<footer><div><b id="title"></b><small id="help">DRAG TO LOOK &nbsp; / &nbsp; SCROLL TO ZOOM &nbsp; / &nbsp; W A S D TO MOVE</small></div>
+<aside><button id="reset">Reset view</button><button id="copy">Copy code</button><button id="vr">Enter VR</button></aside></footer>
+<dialog id="info"><small>VISION SPACE &nbsp; / &nbsp; ASSIGNMENT 05</small><h2 id="topic"></h2><p id="message"></p><textarea id="manual" hidden readonly></textarea><button id="close">Close</button></dialog>
+<script>
+const original='<!doctype html>\n'+document.documentElement.outerHTML;
+const el=id=>document.getElementById(id);
+let B=false,nightMode=false,moved=false,wall=0,session=null;
+const palettes=[['#F5F2EB','#809580','#C28B75'],['#48533E','#9A6654','#C7B79E']];
+const canvas=document.querySelector('canvas'),g=canvas.getContext('webgl2',{antialias:true,preserveDrawingBuffer:true});
+if(!g){document.body.textContent='Enable WebGL 2 to view the room.';throw Error('WebGL2 unavailable')}
+const program=g.createProgram();
+function shader(type,src){let s=g.createShader(type);g.shaderSource(s,'#version 300 es\n'+src);g.compileShader(s);if(!g.getShaderParameter(s,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(s));g.attachShader(program,s)}
+shader(g.VERTEX_SHADER,`
+precision highp float;
+in vec3 pos,nor,col;in float kind;
+out vec3 p,n,c;flat out int k;
+uniform vec3 eye; uniform vec4 cam; uniform bool xr; uniform mat4 projection,view;
+void main(){
+p=pos;n=nor;c=col;k=int(kind);
+if(xr){gl_Position=projection*view*vec4(pos-eye,1.);return;} vec3 v=pos-eye;
+float x=cos(cam.x)*v.x+sin(cam.x)*v.z;
+float z=sin(cam.x)*v.x-cos(cam.x)*v.z;
+float y=v.y*cos(cam.y)-z*sin(cam.y);
+float w=z*cos(cam.y)+v.y*sin(cam.y);
+gl_Position=vec4(x*cam.z,y*cam.w,w*1.002-.05,w);
+}`);
+shader(g.FRAGMENT_SHADER,`
+precision highp float;
+in vec3 p,n,c;flat in int k;out vec4 pixel;
+uniform bool night,classic;uniform vec2 chair;uniform vec3 eye;
+float hash(vec2 p){vec3 v=fract(p.xyx*.1031);v+=dot(v,v.yzx+33.33);return fract((v.x+v.y)*v.z);}
+float noise(vec2 v){vec2 a=floor(v),f=fract(v);f=f*f*(3.-2.*f);return mix(mix(hash(a),hash(a+vec2(1,0)),f.x),mix(hash(a+vec2(0,1)),hash(a+1.),f.x),f.y);}
+float blob(vec2 q,vec2 size){q/=size;return exp(-dot(q,q));}
+float shade(vec2 q,vec2 b,float blur){vec2 d=max(abs(q)-b,0.);return exp(-dot(d,d)/(blur*blur));}
+void main(){
+vec3 N=normalize(n),base=c;
+vec2 uv=abs(N.y)>.6?p.xz:abs(N.x)>.6?p.zy:p.xy;
+float grain=hash(gl_FragCoord.xy)-.5;
+float m=noise(uv*7.)*.5+noise(uv*21.)*.3+noise(uv*60.)*.2-.5;
+float ao=1.,x=p.x,y=p.y,z=p.z;
+vec2 q=p.xz;
+if(k==1){ // woven fabric
+base*=.97+.09*m+.064*grain+.014*sin(uv.x*1300.);
+}
+if(k==2){ // walnut
+if(z< -1.8)uv=uv.yx;float w=uv.y+noise(uv*vec2(3.,12.))*.013;
+base*=.83+.23*noise(vec2(uv.x*5.,w*205.))+.13*noise(vec2(uv.x*1.2,w*46.))+.04*grain;
+}
+if(k==11){
+ float plank=floor(x*5.);
+ vec2 seam=abs(fract(vec2(x*5.,z*.8+hash(vec2(plank,8.))))-.5);
+ float grainX=x+.016*noise(vec2(x*9.,z*1.8));
+ base*=.76+.21*noise(vec2(grainX*410.,z*3.))+.18*noise(vec2(x*48.,z*.7))+.1*hash(vec2(plank,0.))-.35*smoothstep(.489,.5,seam.x)-.29*smoothstep(.497,.5,seam.y);
+}
+if(k==12){
+ float vein=abs(sin(16.*uv.x+12.*uv.y+4.*noise(uv*4.)+1.2*m));
+ base+=vec3(.3,.26,.22)*(1.-smoothstep(.0,.13,vein))+.15*m;
+}
+if(k==13){float t=length(q-vec2(.03,-.08));base*=.96+.15*grain+.08*m-.25*float(abs(t-1.29)<.012||abs(t-1.23)<.006)+.03*sin(55.*t);}
+if(k==3){ // porcelain
+vec2 edge=abs(fract(uv/.6+.5)-.5);
+base*=1.+.09*m+.025*grain-.15*(1.-smoothstep(.0,.005,min(edge.x,edge.y)));
+}
+if(k==4){ // rug
+vec2 a=abs(q-vec2(0,-.175));float b=min(1.5-a.x,1.025-a.y);
+base*=.96+.064*grain+.11*m-.27*float(abs(b-.065)<.008||abs(b-.085)<.004||abs(b-.14)<.003);
+base*=1.-.085*smoothstep(.87,.99,cos((uv.y+abs(uv.x)*.55)*32.));
+}
+if(k==5){ // original landscape print
+vec2 a=vec2(x,y-1.77);
+base=vec3(.92,.87,.77);
+if(length(a-vec2(.30,.125))<.151)base=vec3(.74,.36,.21);
+if(a.y<.065+.12*sin(a.x*4.+1.)+.055*m)base=vec3(.77,.64,.48);
+if(a.y<-.04+.15*sin(a.x*3.-1.)+.04*m)base=vec3(.42,.49,.4);
+if(a.y<-.2+.12*cos(a.x*4.+1.)+.04*m)base=vec3(.16,.26,.24);
+base*=1.+.14*grain+.07*m;
+}
+if(k==6){pixel=vec4(c,1);return;}
+if(k==7){base*=1.+.1*m+.07*grain+.035*sin(y*410.);}
+if(k==8 && night){
+float trees=noise(uv*5.)*.46+noise(uv*16.)*.16;
+vec3 dusk=mix(vec3(.18,.27,.39),vec3(.025,.052,.13),smoothstep(.25,2.7,y));
+dusk=mix(vec3(.025,.065,.074),dusk,smoothstep(.64,1.04,y-trees));
+vec2 cell=uv*vec2(9.,14.);
+if(y<1.04 && hash(floor(cell))>.89)dusk+=vec3(.9,.58,.24)*exp(-26.*dot(fract(cell)-.5,fract(cell)-.5));
+pixel=vec4(dusk,1.);return;}
+if(k==8){float a=noise(uv*4.)+.5*noise(uv*15.);pixel=vec4(mix(vec3(.54,.65,.47),vec3(.98,.98,.93),smoothstep(.2,1.3,a+y-.95)),1);return;}
+if(k==9)base*=1.+.035*grain+.05*m;
+if(y<.04){
+if(classic){
+ao*=1.-.54*shade(q-vec2(.65,-1.39),vec2(1.37,.41),.18);
+ao*=1.-.52*shade(q-vec2(1.76,-.37),vec2(.35,.66),.2);
+ao*=1.-.48*blob(q-vec2(.03,-.08),vec2(.55));
+ao*=1.-.52*blob(q-vec2(-1.54,-1.43),vec2(.38));
+}else{
+ao*=1.-.58*shade(q-vec2(.04,-1.42),vec2(1.08,.35),.24);
+
+ao*=1.-.35*shade(q-vec2(.04,-.2),vec2(.45,.21),.22);
+ao*=1.-.49*blob(q-vec2(-1.83,-1.42),vec2(.34));
+ao*=1.-.38*blob(q-vec2(1.83,-1.46),vec2(.27));
+} ao*=1.-.51*shade(q-chair,vec2(.30),.18);ao*=1.-.18*exp(-max(0.,2.5-abs(x))*9.);
+}
+if(z< -1.98){
+ao*=1.-.35*shade(p.xy-vec2(.04,.57),vec2(1.12,.31),.26);
+if(!classic)ao*=1.-.26*shade(p.xy-vec2(.025,1.75),vec2(.82,.445),.047);
+ao*=1.-.18*exp(-max(0.,2.5-abs(x))*6.);
+}
+ao*=1.-.14*exp(-abs(2.8-y)*8.);
+ao*=1.-.18*exp(-abs(z+2.)*10.)*float(z> -1.98);
+float sky=dot(N,normalize(vec3(-.78,.85,.38)));
+float light=.72+.19*sky+.11*max(N.y,0.)+.055*max(N.z,0.)-.038*x;
+if(k==1)light+=.045*(1.-abs(dot(N,normalize(eye-p))));
+float u=z+.36*(x+2.5),h=y+.48*(x+2.5);
+float sun=(1.-smoothstep(1.16,1.3,abs(u)))*(1.-smoothstep(2.25,2.5,h))*smoothstep(.0,.16,abs(u));
+sun*=smoothstep(.1,.3,h)*max(0.,dot(N,normalize(vec3(-1.,.48,.36))));
+vec3 rgb=base*light*ao+vec3(.32,.255,.16)*sun*ao;
+vec3 lampPos=classic?vec3(-1.55,1.56,-1.45):vec3(1.83,1.5,-1.46);if(classic)rgb*=vec3(1.09,1.015,.93);rgb+=vec3(.26,.16,.054)*exp(-3.3*distance(p,lampPos));
+if(k==10)rgb=base*(.94+.06*sky);
+if(night){
+vec3 lamp=lampPos-p;
+float radius=length(lamp);
+float bounce=.16+.21*max(0.,N.y)+.12*max(0.,N.z);
+float reading=(.28+.72*max(0.,dot(N,normalize(lamp))))/(.22+radius*radius);
+float cove=exp(-3.9*length(vec2(z+1.94,y-2.72)));
+vec2 spot=abs(q)-vec2(1.3,.88);
+float pool=exp(-dot(spot,spot)*1.5)*(.42+.5*max(N.y,0.));
+float cool=exp(-1.5*(x+2.5))*.29;
+rgb=base*ao*(vec3(.75,.79,.99)*bounce+vec3(.99,.68,.34)*(.83*reading+1.24*cove+.48*pool)+vec3(.42,.65,1.)*cool);
+rgb+=vec3(.24,.127,.035)*(cove+exp(-2.3*radius));
+if(k==10)rgb=vec3(1.,.76,.39)+.09*sky;
+}
+pixel=vec4(rgb+.012*grain,1.);
+}`);
+g.linkProgram(program);if(!g.getProgramParameter(program,g.LINK_STATUS))throw Error(g.getProgramInfoLog(program));
+g.useProgram(program);g.enable(g.DEPTH_TEST);
+const V=[],I=[],{sin,cos,PI}=Math,T=2*PI;
+let seed=77;function rand(){return (seed=seed*16807%2147483647)/2147483647}
+function grid(a,b,color,k,fn){
+let h=parseInt(color.slice(1),16),start=V.length/10;
+for(let j=0;j<=b;j++)for(let i=0;i<=a;i++){
+V.push(...fn(i/a,j/b),(h>>16)/255,((h>>8)&255)/255,(h&255)/255,k);
+let o=start+j*(a+1)+i;if(i*j)I.push(o-a-2,o-a-1,o,o-a-2,o,o-1)}
+}
+function box(x,y,z,w,h,d,col,r=0,k=0,turn=0,tilt=0,roll=0){
+let dims=[w/2,h/2,d/2];r=Math.min(...dims,r);
+function rot([a,b,c]){let e=a*cos(roll)-b*sin(roll),f=a*sin(roll)+b*cos(roll),j=f*sin(tilt)+c*cos(tilt);return [e*cos(turn)+j*sin(turn),f*cos(tilt)-c*sin(tilt),j*cos(turn)-e*sin(turn)]}
+for(let axis=0;axis<3;axis++)for(let sign of [-1,1]){
+let m=(axis+1)%3,l=(axis+2)%3;
+function value(t,s){return r?Math.sign(t-.5)*(s-r*Math.min(1,Math.min(t,1-t)*9/4)):(2*t-1)*s}
+grid(r?9:1,r?9:1,col,k,(u,v)=>{
+let p=[0,0,0];p[axis]=dims[axis]*sign;p[m]=value(u,dims[m]);p[l]=value(v,dims[l]);
+let n=p.map((v,i)=>Math.sign(v)*Math.max(0,Math.abs(v)-dims[i]+r));
+if(r){let len=Math.hypot(...n);n=n.map(v=>v/len);p=p.map((v,i)=>v-Math.sign(v)*Math.max(0,Math.abs(v)-dims[i]+r)+r*n[i])}else n[axis]=sign;
+return [...rot(p).map((v,i)=>v+[x,y,z][i]),...rot(n)]})
+}}
+function lathe(x,y,z,profile,c,k=0,num=40){
+for(let i=1;i<profile.length;i++){let [a,b]=profile[i-1],[d,e]=profile[i];grid(num,1,c,k,(u,v)=>{let t=T*u,r=a+(d-a)*v;return [x+r*cos(t),y+b+v*(e-b),z+r*sin(t),cos(t)*(e-b),a-d,sin(t)*(e-b)]})}}
+function cyl(x,y,z,r,h,c,k=0){lathe(x,y,z,[[0,0],[r,0],[r,h],[0,h]],c,k)}
+function rod(a,b,r,c){
+let [x,y,z]=b.map((v,i)=>v-a[i]),len=Math.hypot(x,y,z),t=Math.atan2(z,x),s=Math.acos(y/len);
+grid(7,1,c,0,(u,v)=>{let f=T*u,dx=cos(t)*cos(s)*cos(f)-sin(t)*sin(f),dy=-sin(s)*cos(f),dz=sin(t)*cos(s)*cos(f)+cos(t)*sin(f);return [a[0]+v*x+r*dx,a[1]+v*y+r*dy,a[2]+v*z+r*dz,dx,dy,dz]})}
+const uniform=s=>g.getUniformLocation(program,s);
+const buffer=g.createBuffer(),indices=g.createBuffer();
+function build(){
+ V.length=I.length=0;seed=77;
+ const wallColor=palettes[Number(B)][wall],chairX=B?(moved?-.55:-1.36):(moved?0:1.65),chairZ=B?(moved?1.29:.48):(moved?1.05:.75);
+ // Architectural shell, open at the camera for a cutaway view
+box(0,-.05,.65,5,.1,5.3,B?'#AD7850':'#D5CBBF',0,B?11:3);
+box(0,1.4,-2.075,5,2.8,.15,wallColor,0,9);
+box(2.575,1.4,0,.15,2.8,4,B?'#C9B392':'#E8E2D8',0,9);
+box(0,2.85,0,5,.1,4,'#F2EFE7');
+for(let i of [-1,1])box(-2.575,1.4,i*1.625,.15,2.8,.75,'#F2ECE1');
+box(-2.575,2.66,0,.15,.28,2.5,'#F2ECE1');
+box(-2.575,.1,0,.15,.2,2.5,'#F2ECE1');
+box(-2.61,1.36,0,.02,2.32,2.5,'#ffffff',0,8);
+for(let i of [-1.23,0,1.23])box(-2.49,1.36,i,.065,2.34,.042,'#403B33');
+for(let y of [.21,2.5])box(-2.49,y,0,.065,.04,2.5,'#403B33');
+for(let i of [-1,1]){
+grid(100,1,B?'#B9A383':'#F6F2E8',1,(u,v)=>{let t=T*u*6;return [-2.308+.058*sin(t),.03+2.65*v,i*1.24+.72*(u-.5),1,0,-2.9*cos(t)]});
+box(i*2.47,.055,0,.038,.11,4,'#C2B5A1')}
+box(0,.055,-1.973,5,.11,.045,'#CEBDA7');
+if(!B)for(let i=0;i<14;i++)box(1.58+i*.067,1.4,-1.96,.052,2.8,.07,'#A67C58',.005,2);
+box(0,2.716,-1.94,5,.028,.08,'#FFE8C3',0,6);
+box(0,2.77,-1.91,5,.066,.16,'#EBE6DD');
+for(let x of [-1.3,1.3])for(let z of [-.95,.8]){cyl(x,2.779,z,.058,.02,'#64564A');cyl(x,2.776,z,.044,.006,'#FFF3D7',6)}
+if(!B){box(0,.014,-.175,3,.024,2.05,'#D9C7AB',.011,4);
+// Sofa with individual upholstered modules
+box(0,.135,-1.45,2.21,.13,.76,'#604334',.032,2);
+box(0,.252,-1.45,2.39,.22,.89,'#9F9889',.07,1);
+for(let i of [-1,0,1]){
+box(i*.677,.421,-1.375,.674,.197,.735,'#D3CBBB',.086,1);
+box(i*.678,.747,-1.745,.675,.608,.274,'#C6BDAD',.119,1,-.035*i,-.105);
+}
+for(let i of [-1,1]){
+box(i*1.102,.471,-1.45,.196,.556,.9,'#B7AE9F',.092,1);
+box(i*.815,.74,-1.43,.433,.455,.208,i===1?'#BE835B':'#64765F',.098,1,-i*.3,-.24,-i*.19);
+}
+box(-.48,.668,-1.35,.47,.315,.19,'#EBDEC5',.091,1,.14,-.21,.09);
+// Landscape print
+box(0,1.77,-1.964,1.68,.94,.068,'#654834',.009,2);
+box(0,1.77,-1.927,1.639,.899,.01,'#FFFAEF');
+box(0,1.77,-1.918,1.49,.76,.012,'#fffafa',0,5);
+// Coffee table
+for(let x of [-.417,.417])cyl(x,.025,-.2,.136,.326,'#62412E',2);
+box(0,.371,-.2,1.2,.083,.6,'#C1A584',.037,7);
+for(let i=0;i<2;i++)box(.258,.43+i*.034,-.15,.32,.033,.205,i?'#E5D7C2':'#394A40',.005,0,.14-i*.22);
+lathe(-.28,.413,-.22,[[0,0],[.074,0],[.097,.064],[.087,.133],[.04,.18],[.037,.222],[.027,.222],[.027,.201]],'#A36242',7);
+// Reading lamp
+cyl(1.83,.0,-1.46,.21,.045,'#46382A');cyl(1.83,.032,-1.46,.016,1.65,'#A67B43');
+lathe(1.83,1.36,-1.46,[[0,0],[.283,0],[.207,.347],[0,.347]],'#FFE1AD',10);
+for(let i=0;i<60;i++)rod([1.83+.283*cos(i*T/60),1.36,-1.46+.283*sin(i*T/60)],[1.83+.207*cos(i*T/60),1.707,-1.46+.207*sin(i*T/60)],.002,'#EBCDA1');
+// Olive tree
+lathe(-1.83,0,-1.42,[[0,0],[.16,0],[.205,.056],[.244,.42],[.216,.452],[.188,.452],[.188,.402]],'#CFAE91',7);
+cyl(-1.83,.397,-1.42,.19,.017,'#493321');
+for(let j=0;j<18;j++){
+let t=j*2.4,r=.16+rand()*.325,a=[-1.83,.39,-1.42],b=[-1.83+.12*cos(t),.81+rand()*.4,-1.42+.12*sin(t)],e=[-1.83+r*cos(t),1.26+rand()*.9,-1.42+r*sin(t)];
+rod(a,b,.008,'#674933');rod(b,e,.006,'#715137');
+for(let i=0;i<24;i++){let f=.28+rand()*.72,o=b.map((v,h)=>v+(e[h]-v)*f),u=rand()*T,L=.085+rand()*.135,H=rand()*.19-.05;
+grid(6,2,['#647447','#394F32','#83925B','#506337'][i%4],0,(s,v)=>{let w=(v-.5)*.068*sin(PI*s);return [o[0]+L*s*cos(u)-w*sin(u),o[1]+H*s+.04*sin(PI*s)+Math.abs(w)*.46,o[2]+L*s*sin(u)+w*cos(u),cos(u),.66,sin(u)]})}}
+// Armchair, oriented towards the sofa
+function local(x,y,z){return [chairX+x*cos(.44)+z*sin(.44),y,chairZ+z*cos(.44)-x*sin(.44)]}
+function seat(x,y,z,w,h,d,c,r){box(...local(x,y,z),w,h,d,c,r,1,.44)}
+for(let i of [-1,1])for(let j of [-1,1])rod(local(i*.316,.02,j*.31),local(i*.274,.32,j*.259),.026,'#543A2B');
+seat(0,.277,0,.775,.19,.746,'#9A4F30',.076);
+seat(0,.401,-.058,.615,.166,.598,'#D48B5B',.079);
+seat(0,.586,.282,.794,.654,.235,'#B9643E',.113);
+for(let i of [-1,1])seat(i*.334,.449,-.037,.132,.392,.713,'#C4774C',.065);
+}else{
+// B | Walnut screen and floating brass wall relief
+for(let j=0;j<23;j++)box(-2.44+j*.062,1.4,-1.953,.049,2.8,.062,'#64432F',.006,2);
+for(let i=0;i<3;i++){
+ let x=.57+(i-1)*.54,y=1.75+(i===1?.13:0),r=i===1?.378:.25;
+ grid(72,12,i===1?'#D4A561':'#AE793F',0,(u,v)=>{let a=T*u,h=.045*(1-v*v)+.006*sin(v*99.);return [x+r*v*cos(a),y+r*v*sin(a),-1.97+h+i*.018,v*cos(a),v*sin(a),.78+.35*cos(v*99.)]});
+}
+// Corner sofa with low channel back and chaise
+box(.675,.145,-1.4,3.01,.16,.96,'#634434',.06,2);
+box(1.73,.145,-.35,.9,.16,1.19,'#634434',.06,2);
+for(let i=0;i<3;i++){
+let x=-.27+i*.977;
+box(x,.34,-1.367,.98,.32,.945,'#80513E',.13,1);
+for(let j=0;j<4;j++)box(x+(j-1.5)*.244,.66,-1.78,.252,.625,.315,'#724331',.118,1,0,-.11);
+}
+box(1.72,.344,-.309,1.00,.324,1.19,'#80513E',.135,1);
+for(let j=0;j<8;j++)box(2.16,.61,-1.59+j*.235,.30,.53,.244,'#744433',.118,1);
+box(-.805,.452,-1.39,.248,.51,.991,'#71402F',.12,1);
+for(let [x,y,z,t,cc] of [[-.43,.69,-1.38,.2,'#E4C693'],[.05,.64,-1.29,-.17,'#465440'],[1.59,.72,-1.36,-.2,'#D6A565'],[1.84,.66,-.83,.26,'#FFF1D8']])box(x,y,z,.45,.46,.215,cc,.105,1,x>1?-.57:.18,-.25,t);
+// Round woven carpet and marble centrepiece
+cyl(.03,.002,-.08,1.38,.025,'#CCB798',13,80);
+cyl(.03,.027,-.08,.30,.25,'#B48444');
+for(let i=0;i<54;i++)cyl(.03+.30*cos(i*T/54),.03,-.08+.30*sin(i*T/54),.013,.25,'#D4B070');
+lathe(.03,.275,-.08,[[0,0],[.52,0],[.55,.02],[.55,.075],[.53,.092],[0,.092]],'#292927',12,80);
+lathe(-.07,.367,-.14,[[0,0],[.075,0],[.114,.08],[.092,.165],[.038,.223],[.038,.275],[.025,.275],[.025,.229]],'#EBDBB7',7);
+lathe(.235,.367,.03,[[0,0],[.07,0],[.105,.074],[.093,.078],[.063,.021],[0,.021]],'#B79157');
+// Cluster pendants over side table
+cyl(-1.54,0,-1.43,.225,.50,'#614330',2);
+cyl(-1.54,.50,-1.43,.315,.048,'#33332E',12);
+for(let [x,y,z,r] of [[-1.67,1.86,-1.63,.144],[-1.35,1.57,-1.42,.175],[-1.79,1.29,-1.32,.122]]){
+cyl(x,y,z,.007,2.8-y,'#493523');cyl(x,y+r-.03,z,.045,.084,'#C49554');
+grid(40,20,'#FFE4AB',10,(u,v)=>{let a=u*T,t=v*PI,X=cos(a)*sin(t),Y=cos(t),Z=sin(a)*sin(t);return [x+r*X,y+r*Y,z+r*Z,X,Y,Z]})}
+// Curved ivory lounge chair
+cyl(chairX,.024,chairZ,.307,.14,'#98713F');
+lathe(chairX,.14,chairZ,[[0,0],[.34,0],[.404,.055],[.407,.21],[.373,.284],[.31,.308],[0,.31]],'#F3E5CD',1,60);
+for(let i=0;i<23;i++){
+ let a=(i-11)*.15-(moved?.36:1.03),h=.60-.23*Math.pow((i-11)/11,2);
+ box(chairX+.393*sin(a),.245+h*.5,chairZ+.393*cos(a),.092,h,.152,'#EBDCC2',.045,1,a);
+}
+
+}
+g.bindBuffer(g.ARRAY_BUFFER,buffer);g.bufferData(g.ARRAY_BUFFER,new Float32Array(V),g.STATIC_DRAW);
+['pos','nor','col','kind'].forEach((s,i)=>{let a=g.getAttribLocation(program,s);g.vertexAttribPointer(a,i===3?1:3,g.FLOAT,false,40,i*12);g.enableVertexAttribArray(a)});
+g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,indices);g.bufferData(g.ELEMENT_ARRAY_BUFFER,new Uint32Array(I),g.STATIC_DRAW);
+g.uniform2f(uniform('chair'),chairX,chairZ);g.uniform1i(uniform('classic'),+B);}
+let x,z,yaw,pitch,zoom;
+function reset(){x=1.06;z=3.48;yaw=-.24;pitch=-.205;zoom=1}
+
+window.setNight=value=>{nightMode=value;render()};
+window.home=()=>{reset();render()};
+function render(){if(session)return;g.uniform1i(uniform("xr"),0);g.uniform1i(uniform('night'),Number(nightMode));let ratio=canvas.width/canvas.height,f=Math.min(1.68,ratio*1.40)*zoom;
+g.viewport(0,0,canvas.width,canvas.height);nightMode?g.clearColor(.09,.1,.12,1):g.clearColor(.89,.86,.81,1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+g.uniform3f(uniform('eye'),x,1.55,z);g.uniform4f(uniform('cam'),yaw,pitch,f/ratio,f);g.drawElements(g.TRIANGLES,I.length,g.UNSIGNED_INT,0)}
+function resize(){let d=Math.min(1.6,devicePixelRatio);canvas.width=canvas.clientWidth*d;canvas.height=canvas.clientHeight*d;render()}
+reset();build();resize();window.onresize=resize;new ResizeObserver(resize).observe(canvas);
+let start;canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);start=[e.clientX,e.clientY,yaw,pitch];canvas.focus({preventScroll:true})};
+canvas.tabIndex=0;canvas.onpointermove=e=>{if(start){yaw=start[2]-(e.clientX-start[0])*.003;pitch=Math.max(-1.3,Math.min(1.3,start[3]+(e.clientY-start[1])*.003));render()}};
+canvas.onlostpointercapture=()=>start=null;
+canvas.onwheel=e=>{zoom=Math.max(.85,Math.min(2,zoom*Math.exp(-e.deltaY*.001)));render()};
+window.onkeydown=e=>{let k=e.code;if(k==='KeyR')reset();else{let a=(k==='KeyD')-(k==='KeyA'),b=(k==='KeyW')-(k==='KeyS');if(!a&&!b)return;x=Math.max(-2.2,Math.min(2.2,x+.095*(a*cos(yaw)+b*sin(yaw))));z=Math.max(-1.8,Math.min(3.48,z+.095*(a*sin(yaw)-b*cos(yaw))))}render()};
+function refresh(rebuild=true){
+ if(rebuild)build();
+ el('a').setAttribute('aria-pressed',!B);el('b').setAttribute('aria-pressed',B);
+ el('day').setAttribute('aria-pressed',!nightMode);el('night').setAttribute('aria-pressed',nightMode);
+ el('move').textContent=moved?'Return chair':'Move chair';
+ el('title').textContent=B?'B   /   Walnut & olive':'A   /   Linen & clay';
+ el('dot').style.background=palettes[+B][wall];
+ document.body.classList.toggle('dark',nightMode);
+ render();
+}
+function choose(value){B=value;moved=false;wall=0;refresh()}
+el('a').onclick=()=>choose(false);el('b').onclick=()=>choose(true);
+el('day').onclick=()=>{nightMode=false;refresh(false)};
+el('night').onclick=()=>{nightMode=true;refresh(false)};
+el('move').onclick=()=>{moved=!moved;refresh()};
+el('wall').onclick=()=>{wall=(wall+1)%3;refresh()};
+el('reset').onclick=()=>{reset();render()};
+if(matchMedia('(pointer:coarse)').matches)el('help').textContent='DRAG TO LOOK  /  ROTATE FOR A WIDER VIEW';
+refresh(false);
+function notice(title,msg,manual=false){
+ el('topic').textContent=title;el('message').textContent=msg;
+ el('manual').hidden=!manual;el('info').showModal();
+ if(manual){el('manual').value=original;el('manual').select()}
+}
+el('close').onclick=()=>el('info').close();
+el('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText(original);el('copy').textContent='Copied!';setTimeout(()=>el('copy').textContent='Copy code',1800)}
+ catch{notice('Copy the full project','Copy the selected HTML and save it as index.html.',true)}
+};
+// WebXR: one projection and one view matrix per eye.
+async function checkXR(){
+ if(!isSecureContext)return ['Secure context required','Open the project over HTTPS or localhost to check immersive VR.'];
+ if(!navigator.xr)return ['WebXR unavailable','This browser does not expose navigator.xr. Try the HTTPS link in a WebXR headset browser.'];
+ try{if(!await navigator.xr.isSessionSupported('immersive-vr'))return ['Immersive VR unavailable','WebXR is available, but this browser and device cannot start immersive VR in the current configuration. isSessionSupported("immersive-vr") returned false.'];}
+ catch(e){return ['VR check incomplete',e.name+' — '+e.message]}
+ return null
+}
+let issue;
+checkXR().then(v=>issue=v);
+el('vr').onclick=async()=>{
+ if(session){await session.end();return}
+ if(issue!==null){issue=await checkXR();if(issue){notice(...issue);return}}
+ try{
+ const active=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+ session=active;
+ active.addEventListener('end',()=>{session=null;g.bindFramebuffer(g.FRAMEBUFFER,null);el('vr').textContent='Enter VR';resize()});
+ await g.makeXRCompatible();
+ const layer=new XRWebGLLayer(active,g);active.updateRenderState({baseLayer:layer});
+ let space,height=0;
+ try{space=await active.requestReferenceSpace('local-floor')}catch{space=await active.requestReferenceSpace('local');height=1.55}
+ el('vr').textContent='Exit VR';
+ active.addEventListener('select',()=>choose(!B));
+ active.addEventListener('squeeze',()=>{nightMode=!nightMode;refresh(false)});
+ function drawVR(t,frame){
+ if(session!==active)return;
+ active.requestAnimationFrame(drawVR);
+ const pose=frame.getViewerPose(space);if(!pose)return;
+ g.bindFramebuffer(g.FRAMEBUFFER,layer.framebuffer);g.clearColor(.09,.1,.11,1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+ g.uniform1i(uniform('xr'),1);g.uniform1i(uniform('night'),+nightMode);g.uniform3f(uniform('eye'),0,height,1.69);
+ for(const v of pose.views){const rect=layer.getViewport(v);g.viewport(rect.x,rect.y,rect.width,rect.height);
+ g.uniformMatrix4fv(uniform('projection'),false,v.projectionMatrix);g.uniformMatrix4fv(uniform('view'),false,v.transform.inverse.matrix);
+ g.drawElements(g.TRIANGLES,I.length,g.UNSIGNED_INT,0)}
+ }
+ active.requestAnimationFrame(drawVR)
+ }catch(e){if(session)await session.end().catch(()=>{});notice('Could not start VR',e.name+' — '+e.message)}
+};
+</script></body></html>
