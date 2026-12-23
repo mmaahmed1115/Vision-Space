@@ -72,5 +72,16 @@ scene.addEventListener('loaded',()=>{
  exit.onclick=()=>{active=false;window.removeEventListener('deviceorientation',orientation);view.object3D.quaternion.copy(saved.rotation);view.setAttribute('look-controls','enabled',true);view.setAttribute('wasd-controls','enabled',true);document.querySelector("#design").hidden=false;enter.hidden=false;exit.hidden=true;reset.hidden=true;status.textContent='Normal view';};
 });
 </script>
+<script>
+if (!document.querySelector('a-scene').renderer) {
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2');
+  if (!gl) {
+    document.querySelector('#status').textContent = 'WebGL is unavailable on this device or browser. The 3D room and VR cannot run.';
+    document.querySelector('#design').hidden = true;
+    document.querySelector('#enter').hidden = true;
+  }
+}
+</script>
 </body>
 </html>
